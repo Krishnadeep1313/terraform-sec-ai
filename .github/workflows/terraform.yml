@@ -26,37 +26,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run Checkov
-        id: checkov
-        uses: bridgecrewio/checkov-action@v3.2.1
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          directory: ${{ env.WORKING_DIR }}
-          framework: terraform
-          output_format: sarif
-          output_file_path: checkov-results.sarif
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Checkov
+        run: pip install checkov
+
+      - name: Run Checkov Security Gate
+        id: checkov
+        run: |
+          set +e
+          checkov -d ${{ env.WORKING_DIR }} --framework terraform -o cli -o sarif -o json --output-file-path .
+          EXIT_CODE=$?
+          echo "exit_code=$EXIT_CODE" >> $GITHUB_OUTPUT
+          exit $EXIT_CODE
 
       - name: Upload SARIF to GitHub Security
         if: always()
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: checkov-results.sarif
-
-      - name: Save Checkov JSON for AI step
-        if: failure()
-        uses: bridgecrewio/checkov-action@v3.2.1
-        with:
-          directory: ${{ env.WORKING_DIR }}
-          framework: terraform
-          output_format: json
-          output_file_path: checkov-results.json
-          soft_fail: true
+          sarif_file: results_sarif.sarif
 
       - name: Upload Checkov JSON artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: checkov-results
-          path: checkov-results.json
+          path: results_json.json
           if-no-files-found: ignore
 
   # ── JOB 2: AI Remediation (runs when scan fails on PR) ──────────
@@ -94,7 +93,9 @@ jobs:
           GITHUB_TOKEN:          ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER:             ${{ github.event.pull_request.number }}
           GITHUB_REPOSITORY:     ${{ github.repository }}
-        run: python scripts/remediate_ai.py
+        run: |
+          mv results_json.json checkov-results.json
+          python scripts/remediate_ai.py
 
   # ── JOB 3: Terraform Plan / Apply ───────────────────────────────
   deploy:

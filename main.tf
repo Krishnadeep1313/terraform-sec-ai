@@ -29,3 +29,5 @@ resource "azurerm_storage_account" "lab" {
   tags = var.tags
 }
 
+
+# Triggering PR security scan and AI remediation

@@ -1,0 +1,140 @@
+name: Terraform Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+  id-token: write
+
+env:
+  TF_VERSION: "1.7.5"
+  WORKING_DIR: "."
+
+jobs:
+  # ── JOB 1: Security Scan ────────────────────────────────────────
+  scan:
+    name: Checkov Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Checkov
+        id: checkov
+        uses: bridgecrewio/checkov-action@v3.2.1
+        with:
+          directory: ${{ env.WORKING_DIR }}
+          framework: terraform
+          output_format: sarif
+          output_file_path: checkov-results.sarif
+
+      - name: Upload SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov-results.sarif
+
+      - name: Save Checkov JSON for AI step
+        if: failure()
+        uses: bridgecrewio/checkov-action@v3.2.1
+        with:
+          directory: ${{ env.WORKING_DIR }}
+          framework: terraform
+          output_format: json
+          output_file_path: checkov-results.json
+          soft_fail: true
+
+      - name: Upload Checkov JSON artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkov-results
+          path: checkov-results.json
+          if-no-files-found: ignore
+
+  # ── JOB 2: AI Remediation (runs when scan fails on PR) ──────────
+  ai-remediation:
+    name: AI Security Remediation
+    runs-on: ubuntu-latest
+    needs: [scan]
+    if: failure() && github.event_name == "pull_request"
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Checkov results
+        uses: actions/download-artifact@v4
+        with:
+          name: checkov-results
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run AI Remediation
+        env:
+          AZURE_OPENAI_KEY:      ${{ secrets.AZURE_OPENAI_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_DEPLOY:   ${{ secrets.AZURE_OPENAI_DEPLOY }}
+          GITHUB_TOKEN:          ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER:             ${{ github.event.pull_request.number }}
+          GITHUB_REPOSITORY:     ${{ github.repository }}
+        run: python scripts/remediate_ai.py
+
+  # ── JOB 3: Terraform Plan / Apply ───────────────────────────────
+  deploy:
+    name: Terraform Deploy
+    runs-on: ubuntu-latest
+    needs: [scan]
+    if: success()
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure Login via OIDC
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform Init
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform init
+
+      - name: Terraform Format Check
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Validate
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform validate
+
+      - name: Terraform Plan
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform Apply
+        if: github.ref == "refs/heads/main" && github.event_name == "push"
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform apply -auto-approve tfplan

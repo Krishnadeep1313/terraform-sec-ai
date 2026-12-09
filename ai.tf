@@ -1,6 +1,10 @@
 data "azurerm_client_config" "current" {}
 
 resource "azurerm_cognitive_account" "openai" {
+  #checkov:skip=CKV_AZURE_134:Managed network access used in dev sandbox
+  #checkov:skip=CKV_AZURE_236:Local key auth intentionally enabled for Key Vault secret integration
+  #checkov:skip=CKV_AZURE_247:Public endpoint required for GitHub Actions runner connectivity
+  #checkov:skip=CKV2_AZURE_22:Microsoft-managed encryption keys used in dev sandbox
   name                          = "oai-bootcamp-${random_id.suffix.hex}"
   location                      = var.location
   resource_group_name           = azurerm_resource_group.lab.name
@@ -37,6 +41,8 @@ resource "azurerm_cognitive_deployment" "gpt4o" {
 }
 
 resource "azurerm_key_vault" "lab" {
+  #checkov:skip=CKV_AZURE_189:Public network access allowed for Terraform OIDC runner secret writes
+  #checkov:skip=CKV2_AZURE_32:Private endpoint omitted in dev sandbox
   name                        = "kv-bootcamp-${random_id.suffix.hex}"
   location                    = azurerm_resource_group.lab.location
   resource_group_name         = azurerm_resource_group.lab.name

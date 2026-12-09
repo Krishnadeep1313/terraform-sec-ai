@@ -27,7 +27,6 @@ def get_pr_number() -> str:
     pr_num = os.environ.get("PR_NUMBER", "").strip()
     if pr_num:
         return pr_num
-    # Fallback: extract PR number from GITHUB_REF (e.g., refs/pull/1/merge)
     github_ref = os.environ.get("GITHUB_REF", "")
     match = re.search(r"refs/pull/(\d+)/", github_ref)
     if match:
@@ -72,7 +71,9 @@ def main():
 
     repo = os.environ["GITHUB_REPOSITORY"]
     pr_number = get_pr_number()
-    token = os.environ["GITHUB_TOKEN"]
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise RuntimeError("Missing GH_TOKEN / GITHUB_TOKEN environment variable")
 
     url = f"https://api.github.com/repos/{repo}/issues/{pr_number}/comments"
     headers = {

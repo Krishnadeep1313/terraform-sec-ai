@@ -31,7 +31,7 @@ Modern cloud teams need automated guardrails that catch security misconfiguratio
  
 ## 🏗️ Architecture
  
-![Architecture Diagram](assets/architecture.png)
+(assets/architecture.png)
  
 The same flow in Mermaid, which GitHub renders natively:
  

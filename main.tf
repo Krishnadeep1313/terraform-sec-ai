@@ -35,3 +35,5 @@ resource "azurerm_storage_account" "lab" {
 # Run PR Checkov + AI bot
 
 # Trigger PR checks
+
+# Fire PR security scan and AI bot

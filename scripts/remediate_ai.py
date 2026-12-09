@@ -1,135 +1,88 @@
 import os
+import re
 import json
-import time
 import requests
 from openai import AzureOpenAI
 
-api_key     = os.environ.get("AZURE_OPENAI_KEY", "")
-endpoint    = os.environ.get("AZURE_OPENAI_ENDPOINT", "")
-deploy_name = os.environ.get("AZURE_OPENAI_DEPLOY", "gpt-deployment")
-gh_token    = os.environ["GITHUB_TOKEN"]
-repo        = os.environ["GITHUB_REPOSITORY"]
-pr_number   = os.environ.get("PR_NUMBER")
+def load_failed_checks(path: str) -> list:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
 
+    failed = []
+    blocks = data if isinstance(data, list) else [data]
+    for block in blocks:
+        results = block.get("results", {})
+        for check in results.get("failed_checks", []):
+            failed.append({
+                "check_id": check.get("check_id"),
+                "check_name": check.get("check_name"),
+                "resource": check.get("resource"),
+                "file_path": check.get("file_path"),
+                "line_range": check.get("file_line_range"),
+                "guideline": check.get("guideline", ""),
+            })
+    return failed
 
-def get_ai_fix(client: AzureOpenAI, check_id: str, resource: str, file_path: str, guideline: str) -> str | None:
-    prompt = (
-        f"Checkov check {check_id} failed on resource '{resource}' in {file_path}.\n"
-        f"Checkov guideline: {guideline}\n\n"
-        "Provide a concise Terraform HCL fix with a brief explanation. "
-        "Format your response as:\n"
-        "**Issue:** <one line>\n"
-        "**Fix:**\n```hcl\n<corrected block>\n```\n"
-        "**Why this matters:** <one sentence>"
-    )
-    try:
-        response = client.chat.completions.create(
-            model=deploy_name,
-            messages=[
-                {"role": "system", "content": "You are a DevSecOps engineer specializing in Terraform and Azure security. Be concise and practical."},
-                {"role": "user", "content": prompt}
-            ],
-            max_tokens=600,
-            temperature=0.1
-        )
-        return response.choices[0].message.content
-    except Exception as e:
-        print(f"AI API error for {check_id}: {e}")
-        return None
-
-
-def post_pr_comment(comment_body: str) -> bool:
-    url = f"https://api.github.com/repos/{repo}/issues/{pr_number}/comments"
-    headers = {
-        "Authorization": f"token {gh_token}",
-        "Accept": "application/vnd.github.v3+json"
-    }
-    response = requests.post(url, headers=headers, json={"body": comment_body}, timeout=15)
-    if response.status_code == 201:
-        print("PR comment posted successfully.")
-        return True
-    print(f"Failed to post PR comment: {response.status_code} — {response.text}")
-    return False
-
-
-def load_checkov_findings(path: str) -> list:
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError) as e:
-        print(f"Could not read {path}: {e}")
-        return []
-
-    # Checkov JSON can be a dict or a list of dicts depending on framework output
-    if isinstance(data, list):
-        failed = []
-        for entry in data:
-            failed.extend(entry.get("results", {}).get("failed_checks", []))
-    else:
-        failed = data.get("results", {}).get("failed_checks", [])
-
-    seen = set()
-    unique = []
-    for check in failed:
-        cid = check.get("check_id", "")
-        if cid and cid not in seen:
-            seen.add(cid)
-            unique.append(check)
-    return unique
-
+def get_pr_number() -> str:
+    pr_num = os.environ.get("PR_NUMBER", "").strip()
+    if pr_num:
+        return pr_num
+    github_ref = os.environ.get("GITHUB_REF", "")
+    match = re.search(r"refs/pull/(\d+)/", github_ref)
+    if match:
+        return match.group(1)
+    raise RuntimeError(f"Could not determine PR number from PR_NUMBER or GITHUB_REF ({github_ref})")
 
 def main():
-    if not pr_number:
-        print("No PR number — skipping comment.")
-        return
-
-    findings = load_checkov_findings("checkov-results.json")
-    if not findings:
-        print("No Checkov findings to process.")
-        return
-
-    if not api_key or not endpoint:
-        print("Azure OpenAI secrets not configured yet — posting raw Checkov summary to PR.")
-        summary = ["## 🛡️ Checkov Security Gate Findings\n\n"]
-        for i, check in enumerate(findings[:5], 1):
-            summary.append(f"{i}. **`{check.get('check_id')}`** on `{check.get('resource')}` (`{check.get('file_path')}`)\n")
-        post_pr_comment("".join(summary))
+    failed_checks = load_failed_checks("checkov-results.json")
+    if not failed_checks:
+        print("No failed checks found in checkov-results.json.")
         return
 
     client = AzureOpenAI(
-        api_key=api_key,
-        azure_endpoint=endpoint,
-        api_version="2024-02-15-preview"
+        api_key=os.environ["AZURE_OPENAI_KEY"],
+        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"].rstrip("/"),
+        api_version="2024-02-15-preview",
     )
 
-    sections = [
-        "## 🛡️ AI Security Remediation\n",
-        f"Checkov found **{len(findings)}** unique issue(s). Here are suggested fixes:\n\n",
-        "---\n"
-    ]
+    prompt = (
+        "You are a senior Azure DevSecOps engineer. Analyze these Checkov Terraform security failures "
+        "and provide concise, copy-pasteable Terraform HCL remediation snippets for each failing resource.\n\n"
+        f"Failed Checks:\n{json.dumps(failed_checks[:10], indent=2)}"
+    )
 
-    for i, check in enumerate(findings[:5]):
-        check_id  = check.get("check_id", "UNKNOWN")
-        resource  = check.get("resource", "unknown")
-        file_path = check.get("file_path", "unknown")
-        guideline = check.get("guideline", check.get("check_name", ""))
+    response = client.chat.completions.create(
+        model=os.environ.get("AZURE_OPENAI_DEPLOY", "gpt-deployment"),
+        messages=[
+            {"role": "system", "content": "Provide clear, accurate Terraform HCL security fixes in Markdown."},
+            {"role": "user", "content": prompt},
+        ],
+        max_tokens=900,
+        temperature=0.2,
+    )
 
-        print(f"  [{i+1}] Calling AI for {check_id} on {resource}...")
-        fix = get_ai_fix(client, check_id, resource, file_path, guideline)
+    ai_advice = response.choices[0].message.content
+    comment_body = (
+        "## 🛡️ AI Security Remediation\n\n"
+        f"Checkov detected **{len(failed_checks)}** security issue(s) in this pull request. "
+        "Below are the automated remediation recommendations generated by **Azure OpenAI (`gpt-4o`)**:\n\n"
+        f"{ai_advice}"
+    )
 
-        if fix:
-            sections.append(f"### Finding {i+1}: `{check_id}`\n")
-            sections.append(f"**Resource:** `{resource}` in `{file_path}`\n\n")
-            sections.append(fix + "\n\n---\n")
+    repo = os.environ["GITHUB_REPOSITORY"]
+    pr_number = get_pr_number()
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise RuntimeError("Missing GH_TOKEN / GITHUB_TOKEN environment variable")
 
-        if i < len(findings) - 1:
-            time.sleep(1)
-
-    if len(findings) > 5:
-        sections.append(f"_... and {len(findings) - 5} more findings. Fix the above first._\n")
-
-    post_pr_comment("".join(sections))
-
+    url = f"https://api.github.com/repos/{repo}/issues/{pr_number}/comments"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+    }
+    res = requests.post(url, headers=headers, json={"body": comment_body}, timeout=30)
+    res.raise_for_status()
+    print(f"Successfully posted AI remediation comment to PR #{pr_number}.")
 
 if __name__ == "__main__":
     main()

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import requests
 from openai import AzureOpenAI
@@ -8,7 +9,6 @@ def load_failed_checks(path: str) -> list:
         data = json.load(f)
 
     failed = []
-    # Checkov -o json can return either a dict or a list of framework result dicts
     blocks = data if isinstance(data, list) else [data]
     for block in blocks:
         results = block.get("results", {})
@@ -22,6 +22,17 @@ def load_failed_checks(path: str) -> list:
                 "guideline": check.get("guideline", ""),
             })
     return failed
+
+def get_pr_number() -> str:
+    pr_num = os.environ.get("PR_NUMBER", "").strip()
+    if pr_num:
+        return pr_num
+    # Fallback: extract PR number from GITHUB_REF (e.g., refs/pull/1/merge)
+    github_ref = os.environ.get("GITHUB_REF", "")
+    match = re.search(r"refs/pull/(\d+)/", github_ref)
+    if match:
+        return match.group(1)
+    raise RuntimeError(f"Could not determine PR number from PR_NUMBER or GITHUB_REF ({github_ref})")
 
 def main():
     failed_checks = load_failed_checks("checkov-results.json")
@@ -60,7 +71,7 @@ def main():
     )
 
     repo = os.environ["GITHUB_REPOSITORY"]
-    pr_number = os.environ["PR_NUMBER"]
+    pr_number = get_pr_number()
     token = os.environ["GITHUB_TOKEN"]
 
     url = f"https://api.github.com/repos/{repo}/issues/{pr_number}/comments"

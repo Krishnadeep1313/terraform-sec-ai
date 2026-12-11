@@ -54,3 +54,5 @@ resource "azurerm_storage_account" "lab" {
     project     = "terraform-sec-ai"
   }
 }
+
+# Fire PR security scan and AI bot
